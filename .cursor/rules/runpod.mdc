@@ -1,0 +1,38 @@
+---
+description: Runpod pod workflow for this repo - starting/stopping pods and pointing the local `runpod` SSH alias at them. Use when the user asks to start, stop, connect to, or check a pod.
+alwaysApply: false
+---
+
+# Runpod pods
+
+Use the Runpod MCP (`user-runpod`) for all pod operations.
+
+## Setup that already exists
+- Image: `ghcr.io/whong92/assignment5-alignment:<tag>` (public). Built by `.github/workflows/docker.yml` on pushes to `main` touching `pyproject.toml`, `uv.lock`, `docker/**`; tags are `latest` and the commit SHA.
+- Template `4470mr242p`: exposes `22/tcp`, 80 GB volume at `/workspace`, env `GITHUB_TOKEN={{ RUNPOD_SECRET_github_token }}` and `WANDB_API_KEY={{ RUNPOD_SECRET_wandb_api_key }}`.
+- On boot `docker/post_start.sh` clones/pulls the repo into `/workspace/assignment5-alignment`; the venv is `/opt/venv` (on PATH). Use `python ...`, not `uv sync`.
+- Account SSH keys: Linux `id_ed25519` and Mac `id_rsa` (`wong@lnlmd-wong1`). GitHub accepts the Linux `id_rsa`; check the Mac key with `ssh -T git@github.com`.
+
+## Start a pod
+1. State the hourly price first (`get-gpu-type`).
+2. `create-pod` with `templateId: "4470mr242p"`, `gpu: {id: "NVIDIA A40", count: 1}`, `cloud: "SECURE"`, `startSsh: true`. `train.py` needs 2 GPUs (model on `cuda:0`, vLLM on `cuda:1`), so use `count: 2` for real training runs.
+3. Poll `get-pod` (image pull takes a few minutes on a new host) until `ssh.direct` is set.
+4. In `~/.ssh/config`, update only `HostName` and `Port` of the `Host runpod` block; create it if missing:
+   ```
+   Host runpod
+       HostName <ssh.direct.host>
+       Port <ssh.direct.port>
+       User root
+       IdentityFile <this machine's key registered on Runpod>
+       IdentitiesOnly yes
+       AddKeysToAgent yes
+       ForwardAgent yes
+       StrictHostKeyChecking accept-new
+       UserKnownHostsFile /dev/null
+       ServerAliveInterval 30
+   ```
+   On macOS also add `UseKeychain yes`.
+5. Verify: `ssh -o BatchMode=yes runpod 'nvidia-smi --query-gpu=name --format=csv,noheader; git -C /workspace/assignment5-alignment log --oneline -1'`.
+
+## Stop
+- Stop pods (`pod-action`) when the user is done; stopping keeps the disk and cached image. Only terminate when asked.

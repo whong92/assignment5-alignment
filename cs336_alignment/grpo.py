@@ -4,6 +4,22 @@ import pandas as pd
 import numpy as np
 import torch
 
+# from vllm import LLM, SamplingParams
+# from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
+# import wandb
+
+# GRPO_SAMPLING_PARAMS = SamplingParams(
+#     temperature=1.0,
+#     top_p=1.0,
+#     max_tokens=1024,
+#     stop=["</answer>"],
+#     include_stop_str_in_output=True,
+#     # since sampled tokens always returns, this should get us just the log prob of the sampled token
+#     # easy.
+#     logprobs=0,
+#     prompt_logprobs=0,
+# )
+
 def compute_group_normalized_rewards(
     reward_fn: Callable[[str, str], dict[str, float]],
     rollout_responses: list[str],
@@ -63,11 +79,11 @@ def compute_grpo_clip_loss(
 
 
 def compute_policy_gradient_loss(
-    policy_log_probs: torch.Tensor,
+    policy_log_probs: Tensor,
     loss_type: Literal["no_baseline", "reinforce_with_baseline", "grpo_clip"],
-    raw_rewards: torch.Tensor | None = None,
-    advantages: torch.Tensor | None = None,
-    old_log_probs: torch.Tensor | None = None,
+    raw_rewards: Tensor | None = None,
+    advantages: Tensor | None = None,
+    old_log_probs: Tensor | None = None,
     cliprange: float | None = None,
 ) -> tuple[Tensor, dict[str, Tensor]]:
 
@@ -127,3 +143,51 @@ def grpo_microbatch_train_step(
     loss = torch.mean(masked_mean(per_token_loss, response_mask, dim=1)) / gradient_accumulation_steps
     loss.backward()
     return loss, metadata
+
+
+# def grpo_rollout(
+#     model: PreTrainedModel,
+#     vllm_instance: LLM,
+#     eval_sampling_params: SamplingParams,
+#     output_path: str,
+#     wandb_run: wandb.Run,
+#     expert_iteration_config: ExpertIterationConfig,
+#     expert_iteration: int,
+# ) -> None:
+#     eval_inputs = get_math_benchmark_eval_inputs(
+#         prompt_template=prompt_template,
+#         split="train",
+#     )
+
+#     num_data_to_sample = min(expert_iteration_config.data_batch_size, len(eval_inputs))
+#     selected_indices = np.random.choice(len(eval_inputs), num_data_to_sample, replace=False)
+#     eval_inputs_selected = [
+#         eval_inputs[i]
+#         for _ in range(expert_iteration_config.num_rollouts)
+#         for i in selected_indices
+#     ]
+
+#     load_policy_into_vllm_instance(
+#         model,
+#         vllm_instance
+#     )
+#     eval_results = evaluate_vllm(
+#         vllm_model=vllm_instance,
+#         reward_fn=r1_zero_reward_fn,
+#         eval_inputs=eval_inputs_selected,
+#         eval_sampling_params=eval_sampling_params
+#     )
+
+#     eval_inputs_df = pd.DataFrame.from_records([e.model_dump() for e in eval_inputs_selected])
+#     rewards_df = pd.DataFrame.from_records([r.reward_fn_output for r in eval_results])
+#     generated_outputs_df = pd.DataFrame.from_records([r.generation_output.model_dump() for r in eval_results])
+#     combined_df = pd.concat([eval_inputs_df, rewards_df, generated_outputs_df], axis=1)
+#     good_outputs = combined_df.loc[
+#         combined_df['reward'] > 0, ['prompt', 'text_output']
+#     ].rename(columns={'prompt': 'input', 'text_output': 'output'})
+
+#     good_outputs_json = good_outputs.to_dict(orient='records')
+
+#     with open(output_path, "w") as fp:
+#         for record in good_outputs_json:
+#             fp.write(f"{json.dumps(record)}\n")

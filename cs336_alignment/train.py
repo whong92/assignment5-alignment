@@ -1,8 +1,6 @@
 import gc
 import os
 
-os.environ["WANDB_API_KEY"] = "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"
-
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
 import torch
 from torch.utils.data import DataLoader
@@ -216,7 +214,8 @@ def model_setup(
     experiment_config: ExperimentRunConfig,
     tot_num_optimizer_steps: int
 ) -> tuple[
-    PreTrainedModel, 
+    PreTrainedModel,
+    LLM,
     AdamWClipped, 
     CosineAnnealingLR, 
     wandb.Run
@@ -264,7 +263,6 @@ def model_setup(
     )
 
     return model, vllm_instance, optimizer, scheduler, run
-    # return model, optimizer, scheduler, run
 
 
 def eval_model_and_save_results(
@@ -313,7 +311,6 @@ def sft_loop(
 
         eval_model_and_save_results(
             model=model,
-            # tokenizer=tokenizer,
             vllm_instance=vllm_instance,
             run=run,
             experiment_config=experiment_config,

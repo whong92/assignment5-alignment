@@ -13,6 +13,9 @@ ENV NVIDIA_VISIBLE_DEVICES=all \
     VIRTUAL_ENV=/opt/venv \
     PATH=/opt/venv/bin:$PATH
 
+# The base image enables hf_transfer, which isn't installed; with it on, every Hub download fails.
+ENV HF_HUB_ENABLE_HF_TRANSFER=0
+
 # flash-attn needs torch present to build; its setup.py then downloads the matching prebuilt wheel.
 # SKIP_CUDA_BUILD stops it from declaring a CUDA extension, which fails without a CUDA toolkit;
 # the wheel download still happens.

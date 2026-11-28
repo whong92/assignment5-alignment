@@ -8,7 +8,7 @@ alwaysApply: false
 Use the Runpod MCP (`user-runpod`) for all pod operations.
 
 ## Setup that already exists
-- Image: `ghcr.io/whong92/assignment5-alignment:<tag>` (public). Built by `.github/workflows/docker.yml` on pushes to `main` touching `pyproject.toml`, `uv.lock`, `docker/**`; tags are `latest` and the commit SHA.
+- Image: `ghcr.io/whong92/assignment5-alignment:<tag>` (public). Built by `.github/workflows/docker.yml` on pushes to `main` touching `pyproject.toml`, `uv.lock`, `docker/**`; tags are `latest` and the commit SHA. The template uses `:latest`.
 - Template `4470mr242p`: exposes `22/tcp`, 80 GB volume at `/workspace`, env `GITHUB_TOKEN={{ RUNPOD_SECRET_github_token }}` and `WANDB_API_KEY={{ RUNPOD_SECRET_wandb_api_key }}`.
 - On boot `docker/post_start.sh` clones/pulls the repo into `/workspace/assignment5-alignment`; the venv is `/opt/venv` (on PATH). Use `python ...`, not `uv sync`.
 - Account SSH keys: Linux `id_ed25519` and Mac `id_rsa` (`wong@lnlmd-wong1`). GitHub accepts the Linux `id_rsa`; check the Mac key with `ssh -T git@github.com`.

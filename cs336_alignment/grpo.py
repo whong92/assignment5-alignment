@@ -11,6 +11,7 @@ from cs336_alignment.train import MODEL_NAME
 from cs336_alignment.utils import (
     EvalInput
 )
+from functools import partial
 
 def compute_group_normalized_rewards_from_raw_rewards(
     rewards_df: pd.DataFrame,
@@ -180,8 +181,97 @@ from cs336_alignment.eval_vllm import (
     init_vllm,
     load_policy_into_vllm_instance
 )
+from torch.utils.data import Dataset, DataLoader
+from cs336_alignment.utils import tokenize_prompt_and_output, sample_and_format_tokens
+from transformers import PreTrainedTokenizerBase
 
 prompt_template = read_text(prompts, "r1_zero.prompt")
+
+
+class MathGRPODatasetFromFile(Dataset):
+    def __init__(self, path: str):
+        self.data: list[dict[str, str]] = []
+        with open(path, "r") as fp:
+            for line in fp.readlines():
+                self.data.append(json.loads(line))
+        self.data = self.data
+
+    def __len__(self):
+        return len(self.data)
+
+    def __getitem__(self, idx: int):
+        return self.data[idx]
+
+
+def tokenize_prompt_and_output_grpo(
+    prompt_strs: list[str],
+    vllm_output_labels: list[list[int]],
+    vllm_logprobs: list[float],
+    tokenizer: PreTrainedTokenizerBase,
+    max_seq_token_len: int | None = None,
+):
+    pad_token = tokenizer.pad_token_id
+    prompt_tokens = tokenizer(prompt_strs, return_length=True)['input_ids']
+
+    return sample_and_format_tokens(
+        prompt_tokens=prompt_tokens,
+        output_tokens=vllm_output_labels,
+        pad_token=pad_token,
+        max_seq_token_len=max_seq_token_len,
+        log_probs=vllm_logprobs
+    )
+
+
+"""
+{
+    "input": "A conversation between User and Assistant. The User asks a question, and the Assistant solves it. The Assistant first thinks about the reasoning process in the mind and then provides the User with the answer. The reasoning process is enclosed within <think> </think> and answer is enclosed within <answer> </answer> tags, respectively, i.e., <think> reasoning process here </think> <answer> answer here </answer>.\nUser: Emily has a bag which contains only blue and green marbles.  She knows that the ratio of green marbles to blue marbles in the bag is $3$ to $1$ and that the bag contains a total of $60$ marbles.  How many of the marbles in the bag are blue?\nAssistant: <think>", "text_output": "The ratio of green marbles to blue marbles is $3:1$</think> <answer> $15$ </answer>", "reward": 1.0, 
+    "log_probs_output": [-3.42673659324646, -0.5691244602203369, -0.1784588247537613, -0.18887969851493835, -0.47787272930145264, -0.0005171154043637216, -0.02677338756620884, -0.020958853885531425, -0.059356439858675, -0.00011634149996098131, -0.2720237076282501, -0.4504334628582001, -0.003334559267386794, -1.5284628868103027, -0.0272010937333107, -1.3981349468231201, -1.131115198135376, -0.030416714027523994, -0.3030817210674286, -0.2022503763437271, -0.0021228890400379896, -0.3709796965122223, -1.415266513824463, -0.11193232983350754, -0.01549878716468811, -0.04938201606273651, -0.7966800332069397, -0.0002803409588523209, -1.2671520709991455], 
+    "token_output": [785, 11341, 315, 6176, 3594, 38763, 311, 6303, 3594, 38763, 374, 400, 18, 25, 16, 3, 522, 26865, 29, 366, 9217, 29, 400, 16, 20, 3, 690, 9217, 397], 
+    "advantages": 1.620181679725647
+}
+
+"""
+def math_grpo_collate_fn(
+    batch: list[dict[str, str]],
+    tokenizer: PreTrainedTokenizerBase,
+    max_seq_token_len: int | None = None
+) -> dict[str, torch.Tensor]:
+    tensorized_row = tokenize_prompt_and_output_grpo(
+        prompt_strs = [b["input"] for b in batch],
+        tokenizer=tokenizer,
+        max_seq_token_len=max_seq_token_len,
+        vllm_output_labels=[b["token_output"] for b in batch],
+        vllm_logprobs=[b["log_probs_output"] for b in batch]
+    )
+    tensorized_row["advantages"] = torch.as_tensor(
+        [b["advantages"] for b in batch],
+        dtype=torch.float32
+    )
+    return tensorized_row
+
+
+def make_math_grpo_collate_fn(
+    tokenizer: PreTrainedTokenizerBase,
+    max_seq_token_len: int | None = None
+) -> Callable[[list[dict[str, str]]], dict[str, torch.Tensor]]:
+    return partial(math_grpo_collate_fn, tokenizer=tokenizer, max_seq_token_len=max_seq_token_len)
+
+
+
+def data_setup(dataset_path: str, batch_size: int, max_seq_token_len: int) -> DataLoader:
+    dataset = MathGRPODatasetFromFile(path=dataset_path)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+    dataloader = DataLoader(
+        dataset=dataset,
+        batch_size=batch_size,
+        shuffle=True,
+        collate_fn=make_math_grpo_collate_fn(
+            tokenizer=tokenizer, 
+            max_seq_token_len=max_seq_token_len
+        ),
+    )
+    return dataloader
+
 
 
 class GRPOConfig(BaseModel):
@@ -342,29 +432,46 @@ if __name__ == "__main__":
     )
 
     model_path = experiment_config.model_ckpt_path if experiment_config.model_ckpt_path is not None else MODEL_NAME
-    model = AutoModelForCausalLM.from_pretrained(
-        model_path,
-        torch_dtype=torch.bfloat16,
-        attn_implementation="flash_attention_2",
-        force_download=False
-    ).to(experiment_config.device_model)
+    # model = AutoModelForCausalLM.from_pretrained(
+    #     model_path,
+    #     torch_dtype=torch.bfloat16,
+    #     attn_implementation="flash_attention_2",
+    #     force_download=False
+    # ).to(experiment_config.device_model)
 
-    vllm_instance = init_vllm(
-        model_path,
-        device=experiment_config.device_vllm,
-        seed=42,
-        gpu_memory_utilization=0.5
+    # vllm_instance = init_vllm(
+    #     model_path,
+    #     device=experiment_config.device_vllm,
+    #     seed=42,
+    #     gpu_memory_utilization=0.5
+    # )
+
+    # rollout_output_path = os.path.join(experiment_config.output_dir, f"grpo_rollout_step_0.jsonl")
+
+    # grpo_rollout(
+    #     model=model,
+    #     vllm_instance=vllm_instance,
+    #     eval_sampling_params=GRPO_SAMPLING_PARAMS,
+    #     config=experiment_config.grpo_config,
+    #     output_path=rollout_output_path
+    # )
+
+    dataloader = data_setup(
+        dataset_path="/workspace/output/grpo_rollout_step_0.jsonl",
+        batch_size=2,
+        max_seq_token_len=experiment_config.max_seq_tok_len,
     )
 
-    rollout_output_path = os.path.join(experiment_config.output_dir, f"grpo_rollout_step_0.jsonl")
-
-    grpo_rollout(
-        model=model,
-        vllm_instance=vllm_instance,
-        eval_sampling_params=GRPO_SAMPLING_PARAMS,
-        config=experiment_config.grpo_config,
-        output_path=rollout_output_path
-    )
+    for x in dataloader:
+        response_masks = x['response_mask']
+        labels = x['labels']
+        logprobs = x['log_probs']
+        input_toks = x['input_ids']
+        for inp, r, lab, log in zip(input_toks, response_masks, labels, logprobs):
+            print(lab[r][:10])
+            print(log[r][:10])
+            print(inp[r][:10])
+        break
 
 
 

@@ -113,6 +113,55 @@ def generate_eval_results(
     return eval_results
 
 
+
+def sample_and_format_tokens(
+    prompt_tokens: list[list[int]],
+    output_tokens: list[list[int]],
+    pad_token: int,
+    max_seq_token_len: int | None = None,
+    log_probs: list[list[float]] | None = None,
+) -> dict[str, torch.Tensor]:
+    max_len_tokens = max(map(len, prompt_tokens)) + max(map(len, output_tokens))
+    if max_seq_token_len is not None:
+        max_len_tokens = min(max_len_tokens, max_seq_token_len)
+    batch_size = len(prompt_tokens)
+    input_ids = torch.ones(size=(batch_size, max_len_tokens), dtype=torch.int64) * pad_token
+    response_labels = torch.zeros(size=(batch_size, max_len_tokens), dtype=torch.bool)
+    if log_probs is None:
+        log_probs = [None for _ in range(batch_size)]
+    log_probs_tensor = torch.zeros(size=(batch_size, max_len_tokens), dtype=torch.float32)
+
+    for b, (prompt, output, log_prob) in enumerate(zip(prompt_tokens, output_tokens, log_probs)):
+        prompt_len = len(prompt)
+        output_len = len(output)
+        tot_len = prompt_len + output_len
+        _response_labels_b = torch.zeros(size=(tot_len,), dtype=torch.bool)
+        _response_labels_b[prompt_len:tot_len] = True
+        _tokens_b = torch.as_tensor(prompt + output, dtype=torch.int64)
+        _log_probs_b = torch.zeros(size=(tot_len,), dtype=torch.float32)
+        if log_prob is not None:
+            _log_probs_b[prompt_len:tot_len] = torch.as_tensor(log_prob)
+
+        if tot_len > max_len_tokens:
+            random_offset = random.randint(0, tot_len - max_len_tokens)
+            len_to_take = max_len_tokens
+        else:
+            random_offset = 0
+            len_to_take = tot_len
+
+        response_labels[b, :len_to_take] = _response_labels_b[random_offset:(random_offset + len_to_take)]
+        log_probs_tensor[b, :len_to_take] = _log_probs_b[random_offset:(random_offset + len_to_take)]
+        input_ids[b, :len_to_take] = _tokens_b[random_offset:(random_offset + len_to_take)]
+
+    # populate token and attention mask tensors
+    return {
+        'input_ids': input_ids[:, :max_len_tokens - 1],
+        'labels': input_ids[:, 1:],
+        'response_mask': response_labels[:, 1:],
+        'log_probs': log_probs_tensor[:, 1:],
+    }
+
+
 def tokenize_prompt_and_output(
     prompt_strs: list[str],
     output_strs: list[str],
@@ -123,38 +172,45 @@ def tokenize_prompt_and_output(
     prompt_tokens = tokenizer(prompt_strs, return_length=True)['input_ids']
     output_tokens = tokenizer(output_strs, return_length=True)['input_ids']
 
-    max_len_tokens = max(map(len, prompt_tokens)) + max(map(len, output_tokens))
-    if max_seq_token_len is not None:
-        max_len_tokens = min(max_len_tokens, max_seq_token_len)
-    batch_size = len(prompt_strs)
-    input_ids = torch.ones(size=(batch_size, max_len_tokens), dtype=torch.int64) * pad_token
-    response_labels = torch.zeros(size=(batch_size, max_len_tokens), dtype=torch.bool)
+    return sample_and_format_tokens(
+        prompt_tokens=prompt_tokens,
+        output_tokens=output_tokens,
+        pad_token=pad_token,
+        max_seq_token_len=max_seq_token_len,
+    )
 
-    for b, (prompt, output) in enumerate(zip(prompt_tokens, output_tokens)):
+    # max_len_tokens = max(map(len, prompt_tokens)) + max(map(len, output_tokens))
+    # if max_seq_token_len is not None:
+    #     max_len_tokens = min(max_len_tokens, max_seq_token_len)
+    # batch_size = len(prompt_strs)
+    # input_ids = torch.ones(size=(batch_size, max_len_tokens), dtype=torch.int64) * pad_token
+    # response_labels = torch.zeros(size=(batch_size, max_len_tokens), dtype=torch.bool)
 
-        prompt_len = len(prompt)
-        output_len = len(output)
-        tot_len = prompt_len + output_len
-        _response_labels_b = torch.zeros(size=(tot_len,), dtype=torch.bool)
-        _response_labels_b[prompt_len:tot_len] = True
-        _tokens_b = torch.as_tensor(prompt + output, dtype=torch.int64)
+    # for b, (prompt, output) in enumerate(zip(prompt_tokens, output_tokens)):
 
-        if tot_len > max_len_tokens:
-            random_offset = random.randint(0, tot_len - max_len_tokens)
-            len_to_take = max_len_tokens
-        else:
-            random_offset = 0
-            len_to_take = tot_len
+    #     prompt_len = len(prompt)
+    #     output_len = len(output)
+    #     tot_len = prompt_len + output_len
+    #     _response_labels_b = torch.zeros(size=(tot_len,), dtype=torch.bool)
+    #     _response_labels_b[prompt_len:tot_len] = True
+    #     _tokens_b = torch.as_tensor(prompt + output, dtype=torch.int64)
 
-        response_labels[b, :len_to_take] = _response_labels_b[random_offset:(random_offset + len_to_take)]
-        input_ids[b, :len_to_take] = _tokens_b[random_offset:(random_offset + len_to_take)]
+    #     if tot_len > max_len_tokens:
+    #         random_offset = random.randint(0, tot_len - max_len_tokens)
+    #         len_to_take = max_len_tokens
+    #     else:
+    #         random_offset = 0
+    #         len_to_take = tot_len
 
-    # populate token and attention mask tensors
-    return {
-        'input_ids': input_ids[:, :max_len_tokens - 1],
-        'labels': input_ids[:, 1:],
-        'response_mask': response_labels[:, 1:]
-    }
+    #     response_labels[b, :len_to_take] = _response_labels_b[random_offset:(random_offset + len_to_take)]
+    #     input_ids[b, :len_to_take] = _tokens_b[random_offset:(random_offset + len_to_take)]
+
+    # # populate token and attention mask tensors
+    # return {
+    #     'input_ids': input_ids[:, :max_len_tokens - 1],
+    #     'labels': input_ids[:, 1:],
+    #     'response_mask': response_labels[:, 1:]
+    # }
 
 
 def compute_entropy(logits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

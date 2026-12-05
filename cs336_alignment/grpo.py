@@ -184,7 +184,7 @@ class GRPOConfig(BaseModel):
 
     @computed_field
     @property
-    def area(self) -> int:
+    def micro_train_batch_size(self) -> int:
         return self.train_batch_size // self.gradient_accumulation_steps
 
     @computed_field
@@ -208,6 +208,7 @@ class GRPOConfig(BaseModel):
         assert self.train_batch_size >= self.group_size, (
             "train_batch_size must be greater than or equal to group_size"
         )
+        return self
 
 
 class ExperimentRunConfig(BaseModel):

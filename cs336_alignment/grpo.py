@@ -8,22 +8,19 @@ from vllm import LLM, SamplingParams
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
 import wandb
 from cs336_alignment.train import MODEL_NAME
+from cs336_alignment.utils import (
+    EvalInput
+)
 
-def compute_group_normalized_rewards(
-    reward_fn: Callable[[str, str], dict[str, float]],
-    rollout_responses: list[str],
-    repeated_ground_truths: list[str],
+def compute_group_normalized_rewards_from_raw_rewards(
+    rewards_df: pd.DataFrame,
     group_size: int,
     advantage_eps: float,
     normalize_by_std: bool,
 ) -> tuple[Tensor, Tensor, dict[str, float]]:
-    # put into df
-    rewards_df = pd.DataFrame.from_records([
-        reward_fn(response, gt)
-        for response, gt in
-        zip(rollout_responses, repeated_ground_truths)
-    ])[['reward']]
-
+    """
+    Expects a single-columned rewards_df with a float-valued rewards column
+    """
     # assign groups
     num_groups = int(len(rewards_df) / group_size)
     rewards_df['group'] = np.concatenate([
@@ -42,6 +39,29 @@ def compute_group_normalized_rewards(
     if normalize_by_std:
         rewards_df['advantage'] /= (rewards_df['std'] + advantage_eps)
     return Tensor(rewards_df['advantage']), Tensor(rewards_df['reward']), {}
+
+
+def compute_group_normalized_rewards(
+    reward_fn: Callable[[str, str], dict[str, float]],
+    rollout_responses: list[str],
+    repeated_ground_truths: list[str],
+    group_size: int,
+    advantage_eps: float,
+    normalize_by_std: bool,
+) -> tuple[Tensor, Tensor, dict[str, float]]:
+    # put into df
+    rewards_df = pd.DataFrame.from_records([
+        reward_fn(response, gt)
+        for response, gt in
+        zip(rollout_responses, repeated_ground_truths)
+    ])[['reward']]
+
+    return compute_group_normalized_rewards_from_raw_rewards(
+        rewards_df,
+        group_size,
+        advantage_eps,
+        normalize_by_std,
+    )
 
 
 def compute_naive_policy_gradient_loss(
@@ -146,6 +166,8 @@ from cs336_alignment.drgrpo_grader import r1_zero_reward_fn
 from cs336_alignment.eval_vllm import (
     evaluate_vllm,
     load_policy_into_vllm_instance,
+    generate_eval_results,
+    generate_outputs_for_eval
 )
 import json
 import os
@@ -232,6 +254,22 @@ class ExperimentRunConfig(BaseModel):
         return os.path.join(self.base_path, self.output_dir_rel)
 
 
+def eval_vllm_grpo(
+    vllm_model: LLM,
+    reward_fn: Callable[[str, str], dict[str, float]],
+    eval_inputs: list[EvalInput],
+    eval_sampling_params: SamplingParams
+) -> list[EvalResult]:
+    generated_outputs = generate_outputs_for_eval(
+        vllm_model, eval_inputs, eval_sampling_params
+    )
+    eval_results = generate_eval_results(
+        eval_inputs, generated_outputs, reward_fn
+    )
+    return eval_results
+
+
+
 def grpo_rollout(
     model: PreTrainedModel,
     vllm_instance: LLM,
@@ -250,10 +288,9 @@ def grpo_rollout(
     )
     eval_inputs_selected = [
         eval_inputs[i]
-        for _ in range(config.group_size)
         for i in selected_indices
+        for _ in range(config.group_size)
     ]
-
     load_policy_into_vllm_instance(
         model,
         vllm_instance
@@ -269,15 +306,21 @@ def grpo_rollout(
     rewards_df = pd.DataFrame.from_records([r.reward_fn_output for r in eval_results])
     generated_outputs_df = pd.DataFrame.from_records([r.generation_output.model_dump() for r in eval_results])
     combined_df = pd.concat([eval_inputs_df, rewards_df, generated_outputs_df], axis=1)
-    # TODO: compute advantages here!
-    good_outputs = combined_df.loc[
-        ['prompt', 'text_output', 'reward']
-    ].rename(columns={'prompt': 'input', 'text_output': 'output', 'reward': 'reward'})
+    combined_df = combined_df[
+        ['prompt', 'text_output', 'reward', 'log_probs_output', 'token_output']
+    ].rename(columns={'prompt': 'input', 'reward': 'reward'})
+    advantages, _, _ = compute_group_normalized_rewards_from_raw_rewards(
+        rewards_df=combined_df[['reward']],
+        group_size=config.group_size,
+        advantage_eps=config.advantage_eps,
+        normalize_by_std=config.use_std_normalization
+    )
+    combined_df['advantages'] = advantages.numpy()
 
-    good_outputs_json = good_outputs.to_dict(orient='records')
+    combined_outputs_json = combined_df.to_dict(orient='records')
 
     with open(output_path, "w") as fp:
-        for record in good_outputs_json:
+        for record in combined_outputs_json:
             fp.write(f"{json.dumps(record)}\n")
 
 
@@ -296,7 +339,6 @@ if __name__ == "__main__":
         # since sampled tokens always returns, this should get us just the log prob of the sampled token
         # easy.
         logprobs=0,
-        prompt_logprobs=0,
     )
 
     model_path = experiment_config.model_ckpt_path if experiment_config.model_ckpt_path is not None else MODEL_NAME
@@ -304,13 +346,14 @@ if __name__ == "__main__":
         model_path,
         torch_dtype=torch.bfloat16,
         attn_implementation="flash_attention_2",
-        force_download=True
+        force_download=False
     ).to(experiment_config.device_model)
 
     vllm_instance = init_vllm(
         model_path,
         device=experiment_config.device_vllm,
         seed=42,
+        gpu_memory_utilization=0.5
     )
 
     rollout_output_path = os.path.join(experiment_config.output_dir, f"grpo_rollout_step_0.jsonl")

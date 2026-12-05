@@ -20,6 +20,8 @@ R1_ZERO_PROMPT_TEMPLATE = read_text(prompts, "r1_zero.prompt")
 R1_ZERO_OUTPUT_PROMPT_TEMPLATE = read_text(prompts, "r1_zero_output.prompt")
 
 class GenerationOutput(BaseModel):
+    log_probs_output: list[float]
+    token_output: list[int]
     text_output: str
     unique_id: str
 

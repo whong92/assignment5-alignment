@@ -25,13 +25,34 @@ def generate_outputs_for_eval(
     outputs = vllm_model.generate(
         prompts=input_text, sampling_params=eval_sampling_params
     )
-    output_texts = [
+    output_texts_all_generations = [
         output.outputs[0].text
         for output in outputs
     ]
+    output_logprobs_all_generations = []
+    output_tokens_all_generations = []
+    for output in outputs:
+        gen_output = output.outputs[0]
+        _output_logprobs = []
+        _output_tokens = []
+        for step_idx, token_logprobs in enumerate(gen_output.logprobs or []):
+            sampled_id = gen_output.token_ids[step_idx]
+            chosen = token_logprobs[sampled_id].logprob
+            _output_logprobs.append(chosen)
+            _output_tokens.append(sampled_id)
+        output_logprobs_all_generations.append(_output_logprobs)
+        output_tokens_all_generations.append(_output_tokens)
+
     generation_outputs = []
-    for eval_input, output_text in zip(eval_inputs, output_texts):
+    for eval_input, output_text, log_probs, token_output in zip(
+        eval_inputs, 
+        output_texts_all_generations, 
+        output_logprobs_all_generations, 
+        output_tokens_all_generations
+    ):
         generation_output = GenerationOutput(
+            log_probs_output=log_probs,
+            token_output=token_output,
             text_output=output_text,
             unique_id=eval_input.unique_id
         )

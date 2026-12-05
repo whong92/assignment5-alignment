@@ -4,3 +4,6 @@ output_dir_rel: "output/"
 device_model: "cuda:0"
 device_vllm: "cuda:0"
 max_seq_tok_len: 1025
+grpo_config:
+  train_batch_size: 64
+  gradient_accumulation_steps: 1

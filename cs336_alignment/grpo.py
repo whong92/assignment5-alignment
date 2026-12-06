@@ -78,7 +78,7 @@ def compute_grpo_clip_loss(
     old_log_probs: Tensor,
     cliprange: float,
 ) -> tuple[Tensor, dict[str, Tensor]]:
-    p = torch.exp(policy_log_probs) / torch.exp(old_log_probs)
+    p = torch.exp(policy_log_probs - old_log_probs)
     pA = advantages * p
     p_clip = torch.clip(
         p, 1 - cliprange, 1 + cliprange
@@ -210,7 +210,7 @@ def tokenize_prompt_and_output_grpo(
     vllm_output_labels: list[list[int]],
     vllm_logprobs: list[float],
     tokenizer: PreTrainedTokenizerBase,
-    max_seq_token_len: int | None = None,
+    # max_seq_token_len: int | None = None,
 ):
     pad_token = tokenizer.pad_token_id
     prompt_tokens = tokenizer(prompt_strs, return_length=True)['input_ids']
@@ -219,7 +219,7 @@ def tokenize_prompt_and_output_grpo(
         prompt_tokens=prompt_tokens,
         output_tokens=vllm_output_labels,
         pad_token=pad_token,
-        max_seq_token_len=max_seq_token_len,
+        max_seq_token_len=None,
         log_probs=vllm_logprobs
     )
 
@@ -227,12 +227,12 @@ def tokenize_prompt_and_output_grpo(
 def math_grpo_collate_fn(
     batch: list[dict[str, str]],
     tokenizer: PreTrainedTokenizerBase,
-    max_seq_token_len: int | None = None
+    # max_seq_token_len: int | None = None
 ) -> dict[str, torch.Tensor]:
     tensorized_row = tokenize_prompt_and_output_grpo(
         prompt_strs = [b["input"] for b in batch],
         tokenizer=tokenizer,
-        max_seq_token_len=max_seq_token_len,
+        # max_seq_token_len=max_seq_token_len,
         vllm_output_labels=[b["token_output"] for b in batch],
         vllm_logprobs=[b["log_probs_output"] for b in batch]
     )
@@ -249,13 +249,16 @@ def math_grpo_collate_fn(
 
 def make_math_grpo_collate_fn(
     tokenizer: PreTrainedTokenizerBase,
-    max_seq_token_len: int | None = None
+    # max_seq_token_len: int | None = None
 ) -> Callable[[list[dict[str, str]]], dict[str, torch.Tensor]]:
-    return partial(math_grpo_collate_fn, tokenizer=tokenizer, max_seq_token_len=max_seq_token_len)
+    return partial(math_grpo_collate_fn, tokenizer=tokenizer) #, max_seq_token_len=max_seq_token_len)
 
 
-
-def data_setup(dataset_path: str, batch_size: int, max_seq_token_len: int) -> DataLoader:
+def data_setup(
+    dataset_path: str,
+    batch_size: int,
+    # max_seq_token_len: int
+) -> DataLoader:
     dataset = MathGRPODatasetFromFile(path=dataset_path)
     tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
     dataloader = DataLoader(
@@ -264,7 +267,7 @@ def data_setup(dataset_path: str, batch_size: int, max_seq_token_len: int) -> Da
         shuffle=True,
         collate_fn=make_math_grpo_collate_fn(
             tokenizer=tokenizer, 
-            max_seq_token_len=max_seq_token_len
+            # max_seq_token_len=max_seq_token_len
         ),
     )
     return dataloader
@@ -290,6 +293,7 @@ class GRPOConfig(BaseModel):
         "grpo_clip",
     ] = "reinforce_with_baseline"
     use_std_normalization: bool = True
+    grpo_clip: float = 0.2
 
     @computed_field
     @property
@@ -327,7 +331,7 @@ class ExperimentRunConfig(BaseModel):
     device_model: str
     device_vllm: str
     base_path: str
-    max_seq_tok_len: int
+    # max_seq_tok_len: int
     model_ckpt_path: str | None = None
 
     @computed_field
@@ -376,7 +380,7 @@ def run_grpo_epoch_train(
             raw_rewards=raw_rewards,
             advantages=advantages,
             old_log_probs=olg_log_probs,
-            cliprange=grpo_config.advantage_eps,
+            cliprange=grpo_config.grpo_clip,
         )
 
         print({"loss": loss.cpu().item(), "step": tot_num_steps})
@@ -501,7 +505,7 @@ if __name__ == "__main__":
         model_path,
         device=experiment_config.device_vllm,
         seed=42,
-        gpu_memory_utilization=0.5
+        gpu_memory_utilization=experiment_config.gpu_memory_utilization
     )
 
     tot_num_steps = 0
@@ -509,6 +513,7 @@ if __name__ == "__main__":
     for grpo_step in range(experiment_config.grpo_config.n_grpo_steps):
 
         rollout_output_path = Path(experiment_config.output_dir, f"grpo_step_{grpo_step:03d}.jsonl")
+        vllm_instance.llm_engine.reset_prefix_cache()
         grpo_rollout(
             model=model,
             vllm_instance=vllm_instance,
@@ -520,10 +525,11 @@ if __name__ == "__main__":
         dataloader = data_setup(
             dataset_path=rollout_output_path,
             batch_size=experiment_config.grpo_config.micro_train_batch_size,
-            max_seq_token_len=experiment_config.max_seq_tok_len,
+            # max_seq_token_len=experiment_config.max_seq_tok_len,
         )
         for inner_epoch in range(experiment_config.grpo_config.epochs_per_rollout_batch):
             # TODO: run evals
+            model.train()
             tot_num_steps = run_grpo_epoch_train(
                 model=model,
                 dataloader=dataloader,

@@ -15,6 +15,7 @@ from cs336_alignment.utils import (
     make_math_sft_collate_fn,
     get_response_log_probs,
     sft_microbatch_train_step,
+    EvalInput,
     EvalResult,
     get_math_benchmark_eval_inputs
 )
@@ -120,11 +121,13 @@ def eval_model_on_vllm(
     vllm_instance: LLM,
     # vllm_device: str,
     eval_sampling_params: SamplingParams,
+    eval_inputs: list[EvalInput] | None = None,
 ) -> list[EvalResult]:
-    eval_inputs = get_math_benchmark_eval_inputs(
-        prompt_template=prompt_template,
-        split="test",
-    )
+    if eval_inputs is None:
+        eval_inputs = get_math_benchmark_eval_inputs(
+            prompt_template=prompt_template,
+            split="test",
+        )
     load_policy_into_vllm_instance(
         policy=model,
         llm=vllm_instance
@@ -265,6 +268,38 @@ def model_setup(
     return model, vllm_instance, optimizer, scheduler, run
 
 
+def eval_model_and_save_results_to_dir(
+    model: PreTrainedModel,
+    vllm_instance: LLM,
+    run: wandb.Run,
+    output_dir: str,
+    artifact_file_name: str,
+    step: int,
+    eval_inputs: list[EvalInput] | None = None,
+) -> None:
+    eval_results = eval_model_on_vllm(
+        model=model,
+        vllm_instance=vllm_instance,
+        eval_sampling_params=SAMPLING_PARAMS,
+        eval_inputs=eval_inputs,
+    )
+    rewards = pd.DataFrame.from_records([r.reward_fn_output for r in eval_results])
+    rewards = rewards.aggregate(['mean'])
+    run.log(
+        {reward_name: rewards.loc['mean', reward_name].item() for reward_name in rewards.columns},
+        step=step,
+    )
+
+    # save eval results
+    eval_results_output_path = os.path.join(output_dir, "eval_results.jsonl")
+    with open(eval_results_output_path, "w") as fp:
+        for gen_output in eval_results:
+            fp.write(f"{gen_output.model_dump_json()}\n")
+    artifact = wandb.Artifact(name="eval_results", type="eval_results")
+    artifact.add_file(local_path=eval_results_output_path, name=artifact_file_name)
+    run.log_artifact(artifact)
+
+
 def eval_model_and_save_results(
     model: PreTrainedModel,
     vllm_instance: LLM,
@@ -273,24 +308,14 @@ def eval_model_and_save_results(
     epoch: int,
     step: int,
 ) -> None:
-    eval_results = eval_model_on_vllm(
+    eval_model_and_save_results_to_dir(
         model=model,
         vllm_instance=vllm_instance,
-        eval_sampling_params=SAMPLING_PARAMS,
+        run=run,
+        output_dir=experiment_config.output_dir,
+        artifact_file_name=f"{run.name}-epoch-{epoch-1:03d}",
+        step=step,
     )
-    rewards = pd.DataFrame.from_records([r.reward_fn_output for r in eval_results])
-    rewards = rewards.aggregate(['mean'])
-    for reward_name in rewards.columns:
-        run.log({reward_name: rewards.loc['mean', reward_name].item()}, step=step)
-
-    # save eval results
-    eval_results_output_path = os.path.join(experiment_config.output_dir, f"eval_results.jsonl")
-    with open(eval_results_output_path, "w") as fp:
-        for gen_output in eval_results:
-            fp.write(f"{gen_output.model_dump_json()}\n")
-    artifact = wandb.Artifact(name="eval_results", type="eval_results")
-    artifact.add_file(local_path=eval_results_output_path, name=f"{run.name}-epoch-{epoch-1:03d}")
-    run.log_artifact(artifact)
 
 
 def sft_loop(

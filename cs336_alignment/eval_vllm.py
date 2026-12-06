@@ -143,6 +143,7 @@ def load_policy_into_vllm_instance(policy: PreTrainedModel, llm: LLM):
     llm_model = llm.llm_engine.model_executor.driver_worker.model_runner.model
     state_dict_cpu = {k: v.cpu() for k, v in state_dict.items()}
     llm_model.load_weights(state_dict_cpu.items())
+    llm.llm_engine.reset_prefix_cache()
 
 
 def policy_to_vllm_model(

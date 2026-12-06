@@ -161,7 +161,8 @@ from importlib.resources import read_text
 from cs336_alignment import prompts
 from cs336_alignment.utils import (
     EvalResult,
-    get_math_benchmark_eval_inputs
+    get_math_benchmark_eval_inputs,
+    get_response_log_probs
 )
 from cs336_alignment.drgrpo_grader import r1_zero_reward_fn
 from cs336_alignment.eval_vllm import (
@@ -177,13 +178,14 @@ from cs336_alignment.train import data_setup, AdamWClipped
 
 from cs336_alignment.eval_vllm import (
     evaluate_vllm,
-    policy_to_vllm_model,
     init_vllm,
     load_policy_into_vllm_instance
 )
 from torch.utils.data import Dataset, DataLoader
-from cs336_alignment.utils import tokenize_prompt_and_output, sample_and_format_tokens
+from cs336_alignment.utils import sample_and_format_tokens
 from transformers import PreTrainedTokenizerBase
+from pathlib import Path
+from tqdm import tqdm
 
 prompt_template = read_text(prompts, "r1_zero.prompt")
 
@@ -222,15 +224,6 @@ def tokenize_prompt_and_output_grpo(
     )
 
 
-"""
-{
-    "input": "A conversation between User and Assistant. The User asks a question, and the Assistant solves it. The Assistant first thinks about the reasoning process in the mind and then provides the User with the answer. The reasoning process is enclosed within <think> </think> and answer is enclosed within <answer> </answer> tags, respectively, i.e., <think> reasoning process here </think> <answer> answer here </answer>.\nUser: Emily has a bag which contains only blue and green marbles.  She knows that the ratio of green marbles to blue marbles in the bag is $3$ to $1$ and that the bag contains a total of $60$ marbles.  How many of the marbles in the bag are blue?\nAssistant: <think>", "text_output": "The ratio of green marbles to blue marbles is $3:1$</think> <answer> $15$ </answer>", "reward": 1.0, 
-    "log_probs_output": [-3.42673659324646, -0.5691244602203369, -0.1784588247537613, -0.18887969851493835, -0.47787272930145264, -0.0005171154043637216, -0.02677338756620884, -0.020958853885531425, -0.059356439858675, -0.00011634149996098131, -0.2720237076282501, -0.4504334628582001, -0.003334559267386794, -1.5284628868103027, -0.0272010937333107, -1.3981349468231201, -1.131115198135376, -0.030416714027523994, -0.3030817210674286, -0.2022503763437271, -0.0021228890400379896, -0.3709796965122223, -1.415266513824463, -0.11193232983350754, -0.01549878716468811, -0.04938201606273651, -0.7966800332069397, -0.0002803409588523209, -1.2671520709991455], 
-    "token_output": [785, 11341, 315, 6176, 3594, 38763, 311, 6303, 3594, 38763, 374, 400, 18, 25, 16, 3, 522, 26865, 29, 366, 9217, 29, 400, 16, 20, 3, 690, 9217, 397], 
-    "advantages": 1.620181679725647
-}
-
-"""
 def math_grpo_collate_fn(
     batch: list[dict[str, str]],
     tokenizer: PreTrainedTokenizerBase,
@@ -245,6 +238,10 @@ def math_grpo_collate_fn(
     )
     tensorized_row["advantages"] = torch.as_tensor(
         [b["advantages"] for b in batch],
+        dtype=torch.float32
+    )
+    tensorized_row["reward"] = torch.as_tensor(
+        [b["reward"] for b in batch],
         dtype=torch.float32
     )
     return tensorized_row
@@ -344,6 +341,58 @@ class ExperimentRunConfig(BaseModel):
         return os.path.join(self.base_path, self.output_dir_rel)
 
 
+def run_grpo_epoch_train(
+    model: PreTrainedModel,
+    dataloader: DataLoader,
+    optimizer: AdamWClipped,
+    # scheduler: CosineAnnealingLR,
+    # run: wandb.Run,
+    experiment_config: ExperimentRunConfig,
+    num_train_steps_so_far: int
+) -> int:
+    grpo_config = experiment_config.grpo_config
+    total_num_samples = len(dataloader.dataset)
+    num_samples_seen = 0
+    tot_num_steps = num_train_steps_so_far
+    for idx, data in tqdm(enumerate(dataloader), total=len(dataloader)):
+        input_ids = data['input_ids'].to(experiment_config.device_model)
+        labels = data['labels'].to(experiment_config.device_model)
+        response_mask = data['response_mask'].to(experiment_config.device_model)
+        raw_rewards = data['reward'].unsqueeze(dim=1).to(experiment_config.device_model)
+        advantages = data['advantages'].unsqueeze(dim=1).to(experiment_config.device_model)
+        olg_log_probs = data['log_probs'].to(experiment_config.device_model)
+        # Forward pass.
+        ret = get_response_log_probs(
+            model,
+            input_ids=input_ids,
+            labels=labels,
+        )
+        policy_log_probs = ret['log_probs']
+        loss, _ = grpo_microbatch_train_step(
+            policy_log_probs = policy_log_probs,
+            response_mask=response_mask,
+            gradient_accumulation_steps=grpo_config.gradient_accumulation_steps,
+            loss_type=grpo_config.loss_type,
+            raw_rewards=raw_rewards,
+            advantages=advantages,
+            old_log_probs=olg_log_probs,
+            cliprange=grpo_config.advantage_eps,
+        )
+
+        print({"loss": loss.cpu().item(), "step": tot_num_steps})
+        tot_num_steps += 1
+
+        num_samples_seen += len(input_ids)
+        if ((idx + 1) % grpo_config.gradient_accumulation_steps == 0) or (num_samples_seen == total_num_samples):
+            # Update weights every `gradient_accumulation_steps` batches.
+            optimizer.step()
+            # Zero gradients every `gradient_accumulation_steps` batches.
+            optimizer.zero_grad()
+            # TODO: put a scheduler in??
+            # scheduler.step()
+    return tot_num_steps
+
+
 def eval_vllm_grpo(
     vllm_model: LLM,
     reward_fn: Callable[[str, str], dict[str, float]],
@@ -415,7 +464,8 @@ def grpo_rollout(
 
 
 if __name__ == "__main__":
-    with open("/workspace/assignment5-alignment/cs336_alignment/grpo_config.yaml", "r") as fp:
+    config_path = Path(__file__).resolve().parent / "grpo_config.yaml"
+    with open(config_path, "r") as fp:
         config_dict = yaml.safe_load(fp)
     experiment_config = ExperimentRunConfig(**config_dict)
 
@@ -432,47 +482,55 @@ if __name__ == "__main__":
     )
 
     model_path = experiment_config.model_ckpt_path if experiment_config.model_ckpt_path is not None else MODEL_NAME
-    # model = AutoModelForCausalLM.from_pretrained(
-    #     model_path,
-    #     torch_dtype=torch.bfloat16,
-    #     attn_implementation="flash_attention_2",
-    #     force_download=False
-    # ).to(experiment_config.device_model)
+    model = AutoModelForCausalLM.from_pretrained(
+        model_path,
+        torch_dtype=torch.bfloat16,
+        attn_implementation="flash_attention_2",
+        force_download=False
+    ).to(experiment_config.device_model)
 
-    # vllm_instance = init_vllm(
-    #     model_path,
-    #     device=experiment_config.device_vllm,
-    #     seed=42,
-    #     gpu_memory_utilization=0.5
-    # )
-
-    # rollout_output_path = os.path.join(experiment_config.output_dir, f"grpo_rollout_step_0.jsonl")
-
-    # grpo_rollout(
-    #     model=model,
-    #     vllm_instance=vllm_instance,
-    #     eval_sampling_params=GRPO_SAMPLING_PARAMS,
-    #     config=experiment_config.grpo_config,
-    #     output_path=rollout_output_path
-    # )
-
-    dataloader = data_setup(
-        dataset_path="/workspace/output/grpo_rollout_step_0.jsonl",
-        batch_size=2,
-        max_seq_token_len=experiment_config.max_seq_tok_len,
+    optimizer = AdamWClipped(
+        model.parameters(),
+        lr=experiment_config.grpo_config.learning_rate,
+        weight_decay=0.0,
+        betas=(0.9, 0.95),
+        max_grad_norm=1.0,
     )
 
-    for x in dataloader:
-        response_masks = x['response_mask']
-        labels = x['labels']
-        logprobs = x['log_probs']
-        input_toks = x['input_ids']
-        for inp, r, lab, log in zip(input_toks, response_masks, labels, logprobs):
-            print(lab[r][:10])
-            print(log[r][:10])
-            print(inp[r][:10])
-        break
+    vllm_instance = init_vllm(
+        model_path,
+        device=experiment_config.device_vllm,
+        seed=42,
+        gpu_memory_utilization=0.5
+    )
 
+    tot_num_steps = 0
+    print("Start Training Loop.")
+    for grpo_step in range(experiment_config.grpo_config.n_grpo_steps):
+
+        rollout_output_path = Path(experiment_config.output_dir, f"grpo_step_{grpo_step:03d}.jsonl")
+        grpo_rollout(
+            model=model,
+            vllm_instance=vllm_instance,
+            eval_sampling_params=GRPO_SAMPLING_PARAMS,
+            config=experiment_config.grpo_config,
+            output_path=rollout_output_path
+        )
+
+        dataloader = data_setup(
+            dataset_path=rollout_output_path,
+            batch_size=experiment_config.grpo_config.micro_train_batch_size,
+            max_seq_token_len=experiment_config.max_seq_tok_len,
+        )
+        for inner_epoch in range(experiment_config.grpo_config.epochs_per_rollout_batch):
+            # TODO: run evals
+            tot_num_steps = run_grpo_epoch_train(
+                model=model,
+                dataloader=dataloader,
+                optimizer=optimizer,
+                experiment_config=experiment_config,
+                num_train_steps_so_far=tot_num_steps
+            )
 
 
 def grpo_train(experiment_config: ExperimentRunConfig):

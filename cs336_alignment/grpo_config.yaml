@@ -21,3 +21,4 @@ grpo_config:
   grpo_clip: 0.2
   seed: 42
   eval_every_n_steps: 10
+  normalization_type: "masked_mean"

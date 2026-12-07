@@ -132,6 +132,16 @@ def masked_mean(
     return tensor_summed / mask_summed
 
 
+def masked_normalize(
+    tensor: Tensor,
+    mask: Tensor,
+    dim: int | None= None,
+    normalize_constant: float = 1.0,
+) -> torch.Tensor:
+    tensor_summed = torch.sum(tensor * mask, dim=dim)
+    return tensor_summed / normalize_constant
+
+
 def grpo_microbatch_train_step(
     policy_log_probs: Tensor,
     response_mask: Tensor,
@@ -141,6 +151,7 @@ def grpo_microbatch_train_step(
     advantages: Tensor | None = None,
     old_log_probs: Tensor | None = None,
     cliprange: float | None= None,
+    normalization_type: Literal["masked_mean", "masked_normalize"] = "masked_mean",
 ) -> tuple[Tensor, dict[str, Tensor]]:
     per_token_loss, metadata = compute_policy_gradient_loss(
         loss_type=loss_type,
@@ -150,7 +161,15 @@ def grpo_microbatch_train_step(
         cliprange=cliprange,
         old_log_probs=old_log_probs,
     )
-    loss = torch.mean(masked_mean(per_token_loss, response_mask, dim=1)) / gradient_accumulation_steps
+    if normalization_type == "masked_mean":
+        loss = torch.mean(masked_mean(per_token_loss, response_mask, dim=1)) / gradient_accumulation_steps
+    elif normalization_type == "masked_normalize":
+        seq_lens = torch.sum(response_mask, dim=1)
+        normalization_constant = torch.max(seq_lens)
+        loss = torch.mean(masked_normalize(per_token_loss, response_mask, dim=1, normalize_constant=normalization_constant)) / gradient_accumulation_steps
+    else:
+        raise ValueError(f"Invalid normalization type: {normalization_type}")
+
     loss.backward()
     return loss, metadata
 
@@ -285,6 +304,7 @@ class GRPOConfig(BaseModel):
     grpo_clip: float
     seed: int
     eval_every_n_steps: int
+    normalization_type: Literal["masked_mean", "masked_normalize"]
 
     @computed_field
     @property
@@ -367,6 +387,7 @@ def run_grpo_epoch_train(
             advantages=advantages,
             old_log_probs=old_log_probs,
             cliprange=grpo_config.grpo_clip,
+            normalization_type=grpo_config.normalization_type,
         )
 
         run.log({"loss": loss.cpu().item()}, step=tot_num_steps)

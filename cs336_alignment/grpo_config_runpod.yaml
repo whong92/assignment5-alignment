@@ -1,7 +1,7 @@
 base_path: "/workspace"
 output_dir_rel: "output/"
 device_model: "cuda:0"
-device_vllm: "cuda:1"
+device_vllm: "cuda:0"
 model_path: "Qwen/Qwen2.5-Math-1.5B"
 grpo_config:
   n_grpo_steps: 200
@@ -15,9 +15,10 @@ grpo_config:
   epochs_per_rollout_batch: 1
   train_batch_size: 256
   gradient_accumulation_steps: 128
-  gpu_memory_utilization: 0.85
+  gpu_memory_utilization: 0.45
   loss_type: "reinforce_with_baseline"
   use_std_normalization: true
   grpo_clip: 0.2
   seed: 42
   eval_every_n_steps: 10
+  normalization_type: "masked_normalize"

@@ -1,5 +1,5 @@
 base_path: "/workspace"
-output_dir_rel: "output/"
+output_dir_rel: "output/offline_32_grad_steps_2_epoch/"
 device_model: "cuda:0"
 device_vllm: "cuda:0"
 model_path: "Qwen/Qwen2.5-Math-1.5B"

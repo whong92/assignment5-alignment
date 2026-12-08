@@ -1,5 +1,5 @@
 base_path: "/workspace"
-output_dir_rel: "output/"
+output_dir_rel: "output/offline_16_grad_steps_16_epoch/"
 device_model: "cuda:0"
 device_vllm: "cuda:0"
 model_path: "Qwen/Qwen2.5-Math-1.5B"
@@ -12,12 +12,12 @@ grpo_config:
   sampling_temperature: 1.0
   sampling_min_tokens: 4
   sampling_max_tokens: 1024
-  # 16 grad steps per epoch
+  # 16 grad steps per rollout
   epochs_per_rollout_batch: 16
   train_batch_size: 256
   gradient_accumulation_steps: 128
   gpu_memory_utilization: 0.45
-  loss_type: "reinforce_with_baseline"
+  loss_type: "grpo_clip"
   use_std_normalization: true
   grpo_clip: 0.2
   seed: 42

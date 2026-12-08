@@ -12,12 +12,12 @@ grpo_config:
   sampling_temperature: 1.0
   sampling_min_tokens: 4
   sampling_max_tokens: 1024
-  # 32 grad steps per epoch
+  # 32 grad steps per rollout
   epochs_per_rollout_batch: 2
   train_batch_size: 16
-  gradient_accumulation_steps: 128
+  gradient_accumulation_steps: 8
   gpu_memory_utilization: 0.45
-  loss_type: "reinforce_with_baseline"
+  loss_type: "grpo_clip"
   use_std_normalization: true
   grpo_clip: 0.2
   seed: 42

@@ -4,7 +4,7 @@ device_model: "cuda:0"
 device_vllm: "cuda:0"
 model_path: "Qwen/Qwen2.5-Math-1.5B"
 grpo_config:
-  n_grpo_steps: 200
+  n_grpo_steps: 50
   learning_rate: 1.0e-5
   advantage_eps: 1.0e-6
   rollout_batch_size: 256
